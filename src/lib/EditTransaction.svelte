@@ -22,6 +22,20 @@
   let category = '';
   let transactionType: 'expense' | 'income' = 'expense';
   let categories: string[] = [];
+  let dateValue = '';
+  let timeValue = '';
+
+  const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
+  const TIME_PATTERN = /^\d{2}:\d{2}$/;
+
+  // Local "YYYY-MM-DD" for today, built from local parts so no timezone shifts.
+  function todayDateString(): string {
+    const now = new Date();
+    const year = now.getFullYear();
+    const month = String(now.getMonth() + 1).padStart(2, '0');
+    const day = String(now.getDate()).padStart(2, '0');
+    return `${year}-${month}-${day}`;
+  }
 
   async function loadCategories() {
     try {
@@ -38,6 +52,15 @@
     description = transaction.description;
     category = transaction.category;
     transactionType = transaction.amount >= 0 ? 'income' : 'expense';
+
+    // The DB stores "YYYY-MM-DD HH:MM:SS". Split it as text - never via new Date(),
+    // whose parsing of that shape is engine dependent and shifts the day on timezones.
+    const rawDate = (transaction.date || '').trim();
+    const parts = rawDate.split(' ');
+    const datePart = parts[0] || '';
+    const timePart = parts[1] || '';
+    dateValue = DATE_PATTERN.test(datePart) ? datePart : '';
+    timeValue = TIME_PATTERN.test(timePart.slice(0, 5)) ? timePart.slice(0, 5) : '';
   }
 
   async function handleSubmit() {
@@ -49,11 +72,26 @@
     const amountInCents = Math.round(parsedAmount * 100);
     const finalAmount = transactionType === 'expense' ? -Math.abs(amountInCents) : Math.abs(amountInCents);
 
+    // Rebuild "YYYY-MM-DD HH:MM:SS" from the two native inputs.
+    // Empty date -> keep the transaction's original date part (or today as last resort).
+    // Empty/invalid time -> "00:00:00".
+    const originalDate = (transaction.date || '').trim();
+    const originalDatePart = originalDate.split(' ')[0] || '';
+    const cleanDate = dateValue.trim();
+    const cleanTime = timeValue.trim();
+
+    const finalDatePart = DATE_PATTERN.test(cleanDate)
+      ? cleanDate
+      : (DATE_PATTERN.test(originalDatePart) ? originalDatePart : todayDateString());
+    const finalTimePart = TIME_PATTERN.test(cleanTime) ? cleanTime : '00:00';
+    const finalDate = `${finalDatePart} ${finalTimePart}:00`;
+
     dispatch('save', {
       id: transaction.id,
       amount: finalAmount,
       description: description.trim() || transaction.category,
       category: category || 'Other',
+      date: finalDate,
     });
   }
 
@@ -180,6 +218,32 @@
           value={category}
           options={categoryOptions}
           on:change={handleCategoryChange}
+        />
+      </div>
+
+      <div>
+        <label for="transaction-date" class="block text-sm font-semibold text-gray-300 mb-2">
+          Date
+        </label>
+        <input
+          id="transaction-date"
+          type="date"
+          bind:value={dateValue}
+          style="color-scheme: dark;"
+          class="w-full px-4 py-3 bg-gray-800 border-2 border-gray-700 rounded-xl text-white focus:outline-none focus:border-purple-500 transition-all"
+        />
+      </div>
+
+      <div>
+        <label for="transaction-time" class="block text-sm font-semibold text-gray-300 mb-2">
+          Time
+        </label>
+        <input
+          id="transaction-time"
+          type="time"
+          bind:value={timeValue}
+          style="color-scheme: dark;"
+          class="w-full px-4 py-3 bg-gray-800 border-2 border-gray-700 rounded-xl text-white focus:outline-none focus:border-purple-500 transition-all"
         />
       </div>
 

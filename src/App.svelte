@@ -171,13 +171,14 @@
   }
 
   async function handleUpdateTransaction(event: CustomEvent) {
-    const { id, amount, description, category } = event.detail;
+    const { id, amount, description, category, date } = event.detail;
     try {
       await invoke('update_transaction', {
         id,
         amount,
         description,
         category,
+        date,
       });
       await loadData();
       showEditTransaction = false;

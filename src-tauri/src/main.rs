@@ -105,9 +105,10 @@ fn update_transaction(
     amount: i64,
     description: String,
     category: String,
+    date: Option<String>,
     db: tauri::State<Arc<Database>>,
 ) -> Result<Transaction, String> {
-    db.update_transaction(id, amount, description, category)
+    db.update_transaction(id, amount, description, category, date)
         .map_err(|e| e.to_string())
 }
 

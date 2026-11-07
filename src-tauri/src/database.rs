@@ -4,6 +4,15 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 use csv::ReaderBuilder;
 
+const INVALID_DATE_FORMAT: &str = "Invalid date format";
+
+fn invalid_date_format_error() -> rusqlite::Error {
+    rusqlite::Error::ToSqlConversionFailure(Box::new(std::io::Error::new(
+        std::io::ErrorKind::InvalidInput,
+        INVALID_DATE_FORMAT,
+    )))
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Container {
     pub id: i64,
@@ -184,13 +193,35 @@ impl Database {
         amount: i64,
         description: String,
         category: String,
+        date: Option<String>,
     ) -> Result<Transaction> {
+        // Validate the date before touching the database so a bad value never
+        // applies a partial update.
+        let normalized_date = match date.as_deref() {
+            Some(raw) => {
+                let parsed = chrono::NaiveDateTime::parse_from_str(raw, "%Y-%m-%d %H:%M:%S")
+                    .map_err(|_| invalid_date_format_error())?;
+                Some(parsed.format("%Y-%m-%d %H:%M:%S").to_string())
+            }
+            None => None,
+        };
+
         let conn = self.conn.lock().map_err(|e| rusqlite::Error::InvalidParameterName(e.to_string()))?;
-        
-        conn.execute(
-            "UPDATE transactions SET amount = ?1, description = ?2, category = ?3 WHERE id = ?4",
-            [&amount.to_string(), &description, &category, &id.to_string()],
-        )?;
+
+        match &normalized_date {
+            Some(new_date) => {
+                conn.execute(
+                    "UPDATE transactions SET amount = ?1, description = ?2, category = ?3, date = ?4 WHERE id = ?5",
+                    [&amount.to_string(), &description, &category, new_date, &id.to_string()],
+                )?;
+            }
+            None => {
+                conn.execute(
+                    "UPDATE transactions SET amount = ?1, description = ?2, category = ?3 WHERE id = ?4",
+                    [&amount.to_string(), &description, &category, &id.to_string()],
+                )?;
+            }
+        }
 
         let transaction = conn.query_row(
             "SELECT id, amount, description, category, date, container_id FROM transactions WHERE id = ?1",
@@ -723,10 +754,60 @@ mod tests {
             container_id: 1,
         }).unwrap();
 
-        let updated = db.update_transaction(tx.id, -750, "Latte".into(), "Shopping".into()).unwrap();
+        let updated = db.update_transaction(tx.id, -750, "Latte".into(), "Shopping".into(), None).unwrap();
         assert_eq!(updated.amount, -750);
         assert_eq!(updated.description, "Latte");
         assert_eq!(updated.category, "Shopping");
+        assert_eq!(updated.date, tx.date);
+    }
+
+    #[test]
+    fn update_transaction_with_date() {
+        let db = test_db();
+        let tx = db.add_transaction(NewTransaction {
+            amount: -500,
+            description: Some("Coffee".into()),
+            category: Some("Food & Dining".into()),
+            container_id: 1,
+        }).unwrap();
+        let original_date = tx.date.clone();
+
+        // None leaves the stored date untouched.
+        let updated = db.update_transaction(tx.id, -750, "Latte".into(), "Shopping".into(), None).unwrap();
+        assert_eq!(updated.date, original_date);
+
+        // Some(date) stores the new date.
+        let updated = db
+            .update_transaction(tx.id, -750, "Latte".into(), "Shopping".into(), Some("2025-06-15 08:30:00".into()))
+            .unwrap();
+        assert_eq!(updated.date, "2025-06-15 08:30:00");
+
+        let stored = db.get_transactions(1, None).unwrap();
+        assert_eq!(stored.len(), 1);
+        assert_eq!(stored[0].date, "2025-06-15 08:30:00");
+    }
+
+    #[test]
+    fn update_transaction_with_invalid_date_returns_error() {
+        let db = test_db();
+        let tx = db.add_transaction(NewTransaction {
+            amount: -500,
+            description: Some("Coffee".into()),
+            category: Some("Food & Dining".into()),
+            container_id: 1,
+        }).unwrap();
+        let original_date = tx.date.clone();
+
+        let result = db.update_transaction(tx.id, -750, "Latte".into(), "Shopping".into(), Some("not-a-date".into()));
+        assert!(result.is_err());
+        let err = result.unwrap_err();
+        assert_eq!(err.to_string(), "Invalid date format");
+
+        // The failed update must not have changed anything.
+        let stored = db.get_transactions(1, None).unwrap();
+        assert_eq!(stored.len(), 1);
+        assert_eq!(stored[0].date, original_date);
+        assert_eq!(stored[0].amount, -500);
     }
 
     #[test]
